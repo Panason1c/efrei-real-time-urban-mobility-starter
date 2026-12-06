@@ -37,3 +37,6 @@ reports/
 .kube/
 *.kubeconfig
 k3s.yaml
+
+# Journaux des tests Cassandra : preuves d execution (livrable)
+!cassandra-tests/results/*.log

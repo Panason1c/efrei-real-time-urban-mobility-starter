@@ -1,27 +1,14 @@
-# Documentation du projet
+# Documentation
 
-Le fichier `architecture.png` présente une vue conceptuelle de l'architecture cible.
+| Document | Contenu |
+|---|---|
+| [../README.md](../README.md) | Vue d'ensemble : architecture, choix, installation, variables d'environnement, tests, pipeline, déploiement, Cassandra, supervision, sécurité |
+| [ci-cd.md](ci-cd.md) | Pipeline GitHub Actions : correspondance avec Jenkins, tags des images, secrets, configuration de Docker Hub et SonarQube, périmètre de couverture |
+| [deploiement.md](deploiement.md) | Kubernetes : préparation du VPS, premier déploiement, déploiement continu, mise à jour, **rollback**, vérifications |
+| [cassandra.md](cassandra.md) | RF=3, différence entre RF et niveau de cohérence, protocole et résultats des 5 scénarios ONE/QUORUM/ALL |
+| [monitoring.md](monitoring.md) | Prometheus et Grafana : métriques, dashboard, alertes, accès, dashboard métier par rapport à la supervision |
+| [livrables.md](livrables.md) | Correspondance entre chaque exigence du cahier des charges et sa preuve dans le dépôt |
+| [video.md](video.md) | Déroulé de la vidéo de présentation (10 min) |
+| [architecture.png](architecture.png) | Vue conceptuelle fournie par le starter kit |
 
-L'architecture commune comprend :
-
-- Les sources de données Dott GBFS et Open-Meteo ;
-- Le pipeline Data Engineering avec Python et Pandas ;
-- Le stockage PostgreSQL et Cassandra ;
-- Le backend FastAPI ;
-- Les tests et la qualité logicielle ;
-- La chaîne CI/CD ;
-- Docker et Kubernetes ;
-- Prometheus et Grafana.
-
-## Choix du dashboard
-
-Deux technologies sont autorisées :
-
-1. Python : Streamlit, Pandas, Plotly et Folium ou PyDeck.
-2. JavaScript : React, JavaScript, Recharts et React Leaflet.
-
-Vous choisissez une seule option.
-
-Les deux interfaces consomment le même backend FastAPI et doivent respecter les mêmes exigences fonctionnelles.
-
-L'architecture est indicative. Vous devez documenter vos choix techniques et les flux de données réellement implémentés.
+Documentation technique par composant : [data_pipeline](../data_pipeline/README.md) (transformations, règles métier, rôle des stockages), [backend](../backend/README.md) (endpoints), [frontend](../frontend/README.md), [k8s](../k8s/README.md), [monitoring](../monitoring/README.md).
