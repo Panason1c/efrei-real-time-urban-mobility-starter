@@ -1,0 +1,407 @@
+# Exécution r125050 — CronJob ETL suspendu pendant les tests
+
+==================== Préparation : topologie et keyspace ====================
+
+$ nodetool status (vu par cassandra-0)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+UN  10.42.0.120  13.08 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+UN  10.42.0.72   13.63 MiB  16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+UN  10.42.0.84   12.66 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+CREATE KEYSPACE mobility WITH replication = {'class': 'NetworkTopologyStrategy', 'datacenter1': '3'}  AND durable_writes = true;
+
+$ nodetool getendpoints mobility consistency_tests s1-ONE   (réplicas de la clé)
+10.42.0.72
+10.42.0.84
+10.42.0.120
+
+==================== Scénario 1 — cluster sain (3/3 nœuds UP) ====================
+
+$ [cassandra-0] CONSISTENCY ONE; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r125050-s1-ONE', 'écrit en ONE', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s1-ONE';
+ id             | value
+----------------+--------------
+ r125050-s1-ONE | écrit en ONE
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY QUORUM; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r125050-s1-QUORUM', 'écrit en QUORUM', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY QUORUM; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s1-QUORUM';
+ id                | value
+-------------------+-----------------
+ r125050-s1-QUORUM | écrit en QUORUM
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY ALL; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r125050-s1-ALL', 'écrit en ALL', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY ALL; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s1-ALL';
+ id             | value
+----------------+--------------
+ r125050-s1-ALL | écrit en ALL
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+==================== Scénario 2 — un nœud indisponible (cassandra-2 arrêté) ====================
+
+$ kubectl scale statefulset/cassandra --replicas=2
+statefulset.apps/cassandra scaled
+
+$ nodetool status (vu par cassandra-0)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+DN  10.42.0.120  13.08 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+UN  10.42.0.72   13.63 MiB  16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+UN  10.42.0.84   12.66 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+
+$ [cassandra-0] CONSISTENCY ONE; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r125050-s2-ONE', 'écrit en ONE', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s2-ONE';
+ id             | value
+----------------+--------------
+ r125050-s2-ONE | écrit en ONE
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY QUORUM; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r125050-s2-QUORUM', 'écrit en QUORUM', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY QUORUM; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s2-QUORUM';
+ id                | value
+-------------------+-----------------
+ r125050-s2-QUORUM | écrit en QUORUM
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY ALL; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r125050-s2-ALL', 'écrit en ALL', toTimestamp(now()));
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level ALL" info={\'consistency\': \'ALL\', \'required_replicas\': 3, \'alive_replicas\': 2}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+
+$ [cassandra-0] CONSISTENCY ALL; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s2-ALL';
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level ALL" info={\'consistency\': \'ALL\', \'required_replicas\': 3, \'alive_replicas\': 2}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+
+$ [cassandra-0] nodetool listpendinghints   (écritures gardées pour le nœud absent)
+This node does not have any pending hints
+
+==================== Scénario 3 — retour du nœud, réintégration et convergence ====================
+
+$ kubectl scale statefulset/cassandra --replicas=3
+statefulset.apps/cassandra scaled
+Waiting for 1 pods to be ready...
+partitioned roll out complete: 3 new pods have been updated...
+
+$ nodetool status (vu par cassandra-0)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+UN  10.42.0.72   13.65 MiB  16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+UN  10.42.0.122  14.74 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+UN  10.42.0.84   12.67 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+# Laisse le temps au hinted handoff de rejouer les écritures manquées
+
+$ [cassandra-0] nodetool listpendinghints   (doit être vide : hints livrés)
+This node does not have any pending hints
+
+# Preuve locale : cassandra-2 isolé de ses pairs -> une lecture ONE ne lit QUE sa propre copie
+$ [cassandra-0] nodetool disablegossip
+$ [cassandra-1] nodetool disablegossip
+
+$ nodetool status (vu par cassandra-2)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+DN  10.42.0.72   13.65 MiB  16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+UN  10.42.0.122  14.58 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+DN  10.42.0.84   12.67 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+
+$ [cassandra-2] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s2-ONE';
+ id             | value
+----------------+--------------
+ r125050-s2-ONE | écrit en ONE
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-2] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s2-QUORUM';
+ id                | value
+-------------------+-----------------
+ r125050-s2-QUORUM | écrit en QUORUM
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+$ [cassandra-0] nodetool enablegossip
+$ [cassandra-1] nodetool enablegossip
+
+$ nodetool repair -full mobility consistency_tests   (anti-entropie)
+[2026-12-06 12:53:22,454] Repair completed successfully
+
+# Après réparation : écritures du scénario 2 lisibles en ALL (3 réplicas d'accord)
+
+$ [cassandra-0] CONSISTENCY ALL; SELECT id, value FROM mobility.consistency_tests WHERE id IN ('r125050-s2-ONE', 'r125050-s2-QUORUM');
+ id                | value
+-------------------+-----------------
+    r125050-s2-ONE |    écrit en ONE
+ r125050-s2-QUORUM | écrit en QUORUM
+(2 rows)
+=> RÉSULTAT : SUCCÈS
+
+==================== Scénario 4 — deux nœuds indisponibles (cassandra-1 et cassandra-2 arrêtés) ====================
+
+$ kubectl scale statefulset/cassandra --replicas=1
+statefulset.apps/cassandra scaled
+
+$ nodetool status (vu par cassandra-0)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+DN  10.42.0.72   13.65 MiB  16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+DN  10.42.0.122  14.58 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+UN  10.42.0.84   12.67 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+
+$ [cassandra-0] CONSISTENCY ONE; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r125050-s4-ONE', 'écrit en ONE', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s4-ONE';
+ id             | value
+----------------+--------------
+ r125050-s4-ONE | écrit en ONE
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY QUORUM; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r125050-s4-QUORUM', 'écrit en QUORUM', toTimestamp(now()));
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level QUORUM" info={\'consistency\': \'QUORUM\', \'required_replicas\': 2, \'alive_replicas\': 1}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+
+$ [cassandra-0] CONSISTENCY QUORUM; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s4-QUORUM';
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level QUORUM" info={\'consistency\': \'QUORUM\', \'required_replicas\': 2, \'alive_replicas\': 1}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+
+$ [cassandra-0] CONSISTENCY ALL; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r125050-s4-ALL', 'écrit en ALL', toTimestamp(now()));
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level ALL" info={\'consistency\': \'ALL\', \'required_replicas\': 3, \'alive_replicas\': 1}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+
+$ [cassandra-0] CONSISTENCY ALL; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s4-ALL';
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level ALL" info={\'consistency\': \'ALL\', \'required_replicas\': 3, \'alive_replicas\': 1}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+
+$ kubectl scale statefulset/cassandra --replicas=3
+statefulset.apps/cassandra scaled
+Waiting for 1 pods to be ready...
+Waiting for 2 pods to be ready...
+Waiting for 2 pods to be ready...
+Waiting for 2 pods to be ready...
+Waiting for 1 pods to be ready...
+Waiting for 1 pods to be ready...
+partitioned roll out complete: 3 new pods have been updated...
+
+==================== Scénario 5 — cohérence : réplica en retard, ONE vs QUORUM, convergence ====================
+# Test maîtrisé : hinted handoff désactivé pour qu'un réplica reste réellement en retard
+# hinted handoff : off
+
+$ [cassandra-0] CONSISTENCY ALL; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r125050-s5', 'v1', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+# 5a — cassandra-2 en panne, mise à jour écrite en ONE (reçue par cassandra-0 et cassandra-1)
+
+$ kubectl scale statefulset/cassandra --replicas=2
+statefulset.apps/cassandra scaled
+
+$ [cassandra-0] CONSISTENCY ONE; UPDATE mobility.consistency_tests SET value = 'v2', written_at = toTimestamp(now()) WHERE id = 'r125050-s5';
+=> RÉSULTAT : SUCCÈS
+
+$ kubectl scale statefulset/cassandra --replicas=3
+statefulset.apps/cassandra scaled
+Waiting for partitioned roll out to finish: 2 out of 3 new pods have been updated...
+Waiting for 1 pods to be ready...
+Waiting for 1 pods to be ready...
+Waiting for 1 pods to be ready...
+E1206 13:57:03.614045   10044 reflector.go:227] "Failed to watch" err="Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?allowWatchBookmarks=true&fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925&timeoutSeconds=360&watch=true\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it. - error from a previous attempt: EOF" reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 13:57:05.050540   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 13:57:07.636551   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 13:57:13.870015   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 13:57:22.266869   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 13:57:52.801661   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 13:58:31.076550   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 13:58:32.594633   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 13:58:35.636878   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 13:58:41.285772   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 13:58:51.101123   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 13:59:08.425213   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 13:59:36.496295   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:00:07.855779   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:00:49.325139   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:00:50.428515   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:00:52.043527   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:00:55.425512   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:01:04.501295   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:01:29.194139   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:02:18.179695   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:02:54.697411   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:02:56.224209   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:02:59.365608   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:03:03.551945   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:03:11.201000   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:03:34.260217   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:04:07.573196   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:04:38.206822   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:05:20.774546   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:05:22.349916   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:05:24.141180   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:05:27.773144   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:05:36.797793   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+E1206 14:06:02.351204   10044 reflector.go:227] "Failed to watch" err="failed to list *unstructured.Unstructured: Get \"https://127.0.0.1:6443/apis/apps/v1/namespaces/mobility/statefulsets?fieldSelector=metadata.name%3Dcassandra&resourceVersion=9925\": dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it." reflector="k8s.io/client-go/tools/watch/informerwatcher.go:162" type="*unstructured.Unstructured"
+error: timed out waiting for the condition
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Error from server (ServiceUnavailable): starting
+error: unable to upgrade connection: error dialing backend: proxy error from 127.0.0.1:6443 while dialing 172.17.0.2:10250, code 502: 502 Bad Gateway
+Timeout en attendant 3 nœuds UN
+
+$ nodetool status (vu par cassandra-0)
+error: unable to upgrade connection: container not found ("cassandra")
+
+# 5b — cassandra-2 revenu mais isolé de ses pairs : une lecture ONE ne peut lire que sa copie locale
+$ [cassandra-0] nodetool disablegossip
+error: unable to upgrade connection: container not found ("cassandra")
+$ [cassandra-1] nodetool disablegossip
+error: unable to upgrade connection: container not found ("cassandra")
+error: unable to upgrade connection: container not found ("cassandra")
+nodetool: Failed to connect to '127.0.0.1:7199' - ConnectException: 'Connection refused (Connection refused)'.
+command terminated with exit code 1
+Unable to connect to the server: EOF
+Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: No connection could be made because the target machine actively refused it.
+Error from server (ServiceUnavailable): apiserver not ready
+error: unable to upgrade connection: container not found ("cassandra")
+nodetool: Failed to connect to '127.0.0.1:7199' - ConnectException: 'Connection refused (Connection refused)'.
+command terminated with exit code 1
+
+$ nodetool status (vu par cassandra-2)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+DN  10.42.0.123  ?          16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+UN  10.42.0.140  14.67 MiB  16      100.0%                                                  rack1
+DN  10.42.0.84   ?          16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+
+$ [cassandra-2] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s5';
+Connection error: ('Unable to connect to any servers', {'127.0.0.1:9042': ConnectionRefusedError(111, "Tried connecting to [('127.0.0.1', 9042)]. Last error: Connection refused")})
+command terminated with exit code 1
+=> RÉSULTAT : ÉCHEC (code 1)
+
+$ [cassandra-2] CONSISTENCY QUORUM; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s5';
+Connection error: ('Unable to connect to any servers', {'127.0.0.1:9042': ConnectionRefusedError(111, "Tried connecting to [('127.0.0.1', 9042)]. Last error: Connection refused")})
+command terminated with exit code 1
+=> RÉSULTAT : ÉCHEC (code 1)
+$ [cassandra-0] nodetool enablegossip
+nodetool: Unable to start gossip because the node is not in the normal state.
+See 'nodetool help' or 'nodetool help <command>'.
+command terminated with exit code 1
+$ [cassandra-1] nodetool enablegossip
+
+# 5c — lecture QUORUM : 2 réplicas sur 3 consultés, la valeur la plus récente (timestamp) l'emporte
+
+$ [cassandra-2] CONSISTENCY QUORUM; SELECT id, value, writetime(value) AS ts FROM mobility.consistency_tests WHERE id = 'r125050-s5';
+ id         | value | ts
+------------+-------+------------------
+ r125050-s5 |    v2 | 1796561766365875
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+# 5d — écriture QUORUM puis lecture QUORUM (W + R = 2 + 2 > RF = 3)
+
+$ [cassandra-0] CONSISTENCY QUORUM; UPDATE mobility.consistency_tests SET value = 'v3', written_at = toTimestamp(now()) WHERE id = 'r125050-s5';
+Connection error: ('Unable to connect to any servers', {'127.0.0.1:9042': ConnectionRefusedError(111, "Tried connecting to [('127.0.0.1', 9042)]. Last error: Connection refused")})
+command terminated with exit code 1
+=> RÉSULTAT : ÉCHEC (code 1)
+
+$ [cassandra-2] CONSISTENCY QUORUM; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s5';
+ id         | value
+------------+-------
+ r125050-s5 |    v2
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+# 5e — convergence : réparation puis relecture locale de cassandra-2 isolé
+
+$ nodetool repair -full mobility consistency_tests
+[2026-12-06 13:14:27,237] Repair completed successfully
+$ [cassandra-0] nodetool disablegossip
+$ [cassandra-1] nodetool disablegossip
+
+$ [cassandra-2] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r125050-s5';
+ id         | value
+------------+-------
+ r125050-s5 |    v2
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+$ [cassandra-0] nodetool enablegossip
+$ [cassandra-1] nodetool enablegossip
+# hinted handoff : on
+
+==================== Fin — état final du cluster ====================
+
+$ nodetool status (vu par cassandra-0)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+UN  10.42.0.149  14.04 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+UN  10.42.0.140  14.63 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+UN  10.42.0.150  14.95 MiB  16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+
+Journal : cassandra-tests/results/run-20261206T125050Z.log
+# CronJob ETL réactivé
