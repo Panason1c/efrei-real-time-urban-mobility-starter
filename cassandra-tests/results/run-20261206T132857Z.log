@@ -1,0 +1,300 @@
+# Exécution r132857 — CronJob ETL suspendu pendant les tests
+
+==================== Préparation : topologie et keyspace ====================
+
+$ nodetool status (vu par cassandra-0)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+UN  10.42.0.149  14.04 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+UN  10.42.0.140  14.63 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+UN  10.42.0.150  14.81 MiB  16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+CREATE KEYSPACE mobility WITH replication = {'class': 'NetworkTopologyStrategy', 'datacenter1': '3'}  AND durable_writes = true;
+
+$ nodetool getendpoints mobility consistency_tests s1-ONE   (réplicas de la clé)
+10.42.0.140
+10.42.0.149
+10.42.0.150
+
+==================== Scénario 1 — cluster sain (3/3 nœuds UP) ====================
+
+$ [cassandra-0] CONSISTENCY ONE; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r132857-s1-ONE', 'écrit en ONE', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s1-ONE';
+ id             | value
+----------------+--------------
+ r132857-s1-ONE | écrit en ONE
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY QUORUM; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r132857-s1-QUORUM', 'écrit en QUORUM', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY QUORUM; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s1-QUORUM';
+ id                | value
+-------------------+-----------------
+ r132857-s1-QUORUM | écrit en QUORUM
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY ALL; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r132857-s1-ALL', 'écrit en ALL', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY ALL; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s1-ALL';
+ id             | value
+----------------+--------------
+ r132857-s1-ALL | écrit en ALL
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+==================== Scénario 2 — un nœud indisponible (cassandra-2 arrêté) ====================
+
+$ kubectl scale statefulset/cassandra --replicas=2
+statefulset.apps/cassandra scaled
+
+$ nodetool status (vu par cassandra-0)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+UN  10.42.0.149  14.03 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+DN  10.42.0.140  14.63 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+UN  10.42.0.150  14.81 MiB  16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+
+$ [cassandra-0] CONSISTENCY ONE; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r132857-s2-ONE', 'écrit en ONE', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s2-ONE';
+ id             | value
+----------------+--------------
+ r132857-s2-ONE | écrit en ONE
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY QUORUM; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r132857-s2-QUORUM', 'écrit en QUORUM', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY QUORUM; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s2-QUORUM';
+ id                | value
+-------------------+-----------------
+ r132857-s2-QUORUM | écrit en QUORUM
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY ALL; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r132857-s2-ALL', 'écrit en ALL', toTimestamp(now()));
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level ALL" info={\'consistency\': \'ALL\', \'required_replicas\': 3, \'alive_replicas\': 2}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+
+$ [cassandra-0] CONSISTENCY ALL; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s2-ALL';
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level ALL" info={\'consistency\': \'ALL\', \'required_replicas\': 3, \'alive_replicas\': 2}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+
+$ [cassandra-0] nodetool listpendinghints   (écritures gardées pour le nœud absent)
+This node does not have any pending hints
+
+==================== Scénario 3 — retour du nœud, réintégration et convergence ====================
+
+$ kubectl scale statefulset/cassandra --replicas=3
+statefulset.apps/cassandra scaled
+Waiting for 1 pods to be ready...
+partitioned roll out complete: 3 new pods have been updated...
+
+$ nodetool status (vu par cassandra-0)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+UN  10.42.0.160  16.76 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+UN  10.42.0.149  14.04 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+UN  10.42.0.150  14.79 MiB  16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+# Laisse le temps au hinted handoff de rejouer les écritures manquées
+
+$ [cassandra-0] nodetool listpendinghints   (doit être vide : hints livrés)
+This node does not have any pending hints
+
+# Preuve locale : cassandra-2 isolé de ses pairs -> une lecture ONE ne lit QUE sa propre copie
+$ [cassandra-0] nodetool disablegossip
+$ [cassandra-1] nodetool disablegossip
+
+$ nodetool status (vu par cassandra-2)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+UN  10.42.0.160  16.69 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+DN  10.42.0.149  14.04 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+DN  10.42.0.150  14.79 MiB  16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+
+$ [cassandra-2] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s2-ONE';
+ id             | value
+----------------+--------------
+ r132857-s2-ONE | écrit en ONE
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-2] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s2-QUORUM';
+ id                | value
+-------------------+-----------------
+ r132857-s2-QUORUM | écrit en QUORUM
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+$ [cassandra-0] nodetool enablegossip
+$ [cassandra-1] nodetool enablegossip
+
+$ nodetool repair -full mobility consistency_tests   (anti-entropie)
+[2026-12-06 13:31:24,251] Repair completed successfully
+
+# Après réparation : écritures du scénario 2 lisibles en ALL (3 réplicas d'accord)
+
+$ [cassandra-0] CONSISTENCY ALL; SELECT id, value FROM mobility.consistency_tests WHERE id IN ('r132857-s2-ONE', 'r132857-s2-QUORUM');
+ id                | value
+-------------------+-----------------
+    r132857-s2-ONE |    écrit en ONE
+ r132857-s2-QUORUM | écrit en QUORUM
+(2 rows)
+=> RÉSULTAT : SUCCÈS
+
+==================== Scénario 4 — deux nœuds indisponibles (cassandra-1 et cassandra-2 arrêtés) ====================
+
+$ kubectl scale statefulset/cassandra --replicas=1
+statefulset.apps/cassandra scaled
+
+$ nodetool status (vu par cassandra-0)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+DN  10.42.0.160  16.69 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+UN  10.42.0.149  14.04 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+DN  10.42.0.150  14.79 MiB  16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+
+$ [cassandra-0] CONSISTENCY ONE; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r132857-s4-ONE', 'écrit en ONE', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s4-ONE';
+ id             | value
+----------------+--------------
+ r132857-s4-ONE | écrit en ONE
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-0] CONSISTENCY QUORUM; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r132857-s4-QUORUM', 'écrit en QUORUM', toTimestamp(now()));
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level QUORUM" info={\'consistency\': \'QUORUM\', \'required_replicas\': 2, \'alive_replicas\': 1}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+
+$ [cassandra-0] CONSISTENCY QUORUM; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s4-QUORUM';
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level QUORUM" info={\'consistency\': \'QUORUM\', \'required_replicas\': 2, \'alive_replicas\': 1}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+
+$ [cassandra-0] CONSISTENCY ALL; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r132857-s4-ALL', 'écrit en ALL', toTimestamp(now()));
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level ALL" info={\'consistency\': \'ALL\', \'required_replicas\': 3, \'alive_replicas\': 1}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+
+$ [cassandra-0] CONSISTENCY ALL; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s4-ALL';
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level ALL" info={\'consistency\': \'ALL\', \'required_replicas\': 3, \'alive_replicas\': 1}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+
+$ kubectl scale statefulset/cassandra --replicas=3
+statefulset.apps/cassandra scaled
+Waiting for 1 pods to be ready...
+Waiting for 2 pods to be ready...
+Waiting for 2 pods to be ready...
+Waiting for 2 pods to be ready...
+Waiting for 1 pods to be ready...
+Waiting for 1 pods to be ready...
+partitioned roll out complete: 3 new pods have been updated...
+
+==================== Scénario 5 — cohérence : réplica en retard, ONE vs QUORUM, convergence ====================
+# Test maîtrisé : hinted handoff désactivé pour qu'un réplica reste réellement en retard
+# hinted handoff : off
+
+$ [cassandra-0] CONSISTENCY ALL; INSERT INTO mobility.consistency_tests (id, value, written_at) VALUES ('r132857-s5', 'v1', toTimestamp(now()));
+=> RÉSULTAT : SUCCÈS
+
+# 5a — cassandra-2 en panne, mise à jour écrite en ONE (reçue par cassandra-0 et cassandra-1)
+
+$ kubectl scale statefulset/cassandra --replicas=2
+statefulset.apps/cassandra scaled
+
+$ [cassandra-0] CONSISTENCY ONE; UPDATE mobility.consistency_tests SET value = 'v2', written_at = toTimestamp(now()) WHERE id = 'r132857-s5';
+=> RÉSULTAT : SUCCÈS
+
+$ kubectl scale statefulset/cassandra --replicas=3
+statefulset.apps/cassandra scaled
+Waiting for partitioned roll out to finish: 2 out of 3 new pods have been updated...
+Waiting for 1 pods to be ready...
+Waiting for 1 pods to be ready...
+Waiting for 1 pods to be ready...
+partitioned roll out complete: 3 new pods have been updated...
+
+$ nodetool status (vu par cassandra-0)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+UN  10.42.0.161  15.8 MiB   16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+UN  10.42.0.149  14.04 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+UN  10.42.0.163  16.7 MiB   16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+
+# 5b — cassandra-2 revenu mais isolé de ses pairs : une lecture ONE ne peut lire que sa copie locale
+$ [cassandra-0] nodetool disablegossip
+$ [cassandra-1] nodetool disablegossip
+
+$ nodetool status (vu par cassandra-2)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+DN  10.42.0.161  15.8 MiB   16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+DN  10.42.0.149  14.04 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+UN  10.42.0.163  16.62 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+
+$ [cassandra-2] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s5';
+ id         | value
+------------+-------
+ r132857-s5 |    v1
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-2] CONSISTENCY QUORUM; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s5';
+<stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 127.0.0.1:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level QUORUM" info={\'consistency\': \'QUORUM\', \'required_replicas\': 2, \'alive_replicas\': 1}')})
+command terminated with exit code 2
+=> RÉSULTAT : ÉCHEC (code 2)
+$ [cassandra-0] nodetool enablegossip
+$ [cassandra-1] nodetool enablegossip
+
+# 5c — lecture QUORUM : 2 réplicas sur 3 consultés, la valeur la plus récente (timestamp) l'emporte
+
+$ [cassandra-2] CONSISTENCY QUORUM; SELECT id, value, writetime(value) AS ts FROM mobility.consistency_tests WHERE id = 'r132857-s5';
+ id         | value | ts
+------------+-------+------------------
+ r132857-s5 |    v2 | 1796564017104628
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+# 5d — écriture QUORUM puis lecture QUORUM (W + R = 2 + 2 > RF = 3)
+
+$ [cassandra-0] CONSISTENCY QUORUM; UPDATE mobility.consistency_tests SET value = 'v3', written_at = toTimestamp(now()) WHERE id = 'r132857-s5';
+=> RÉSULTAT : SUCCÈS
+
+$ [cassandra-2] CONSISTENCY QUORUM; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s5';
+ id         | value
+------------+-------
+ r132857-s5 |    v3
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+
+# 5e — convergence : réparation puis relecture locale de cassandra-2 isolé
+
+$ nodetool repair -full mobility consistency_tests
+[2026-12-06 13:35:19,893] Repair completed successfully
+$ [cassandra-0] nodetool disablegossip
+$ [cassandra-1] nodetool disablegossip
+
+$ [cassandra-2] CONSISTENCY ONE; SELECT id, value FROM mobility.consistency_tests WHERE id = 'r132857-s5';
+ id         | value
+------------+-------
+ r132857-s5 |    v3
+(1 rows)
+=> RÉSULTAT : SUCCÈS
+$ [cassandra-0] nodetool enablegossip
+$ [cassandra-1] nodetool enablegossip
+# hinted handoff : on
+
+==================== Fin — état final du cluster ====================
+
+$ nodetool status (vu par cassandra-0)
+--  Address      Load       Tokens  Owns (effective)  Host ID                               Rack 
+UN  10.42.0.161  15.8 MiB   16      100.0%            d4a44585-2148-442c-89c9-58618e4c5bdd  rack1
+UN  10.42.0.149  14.05 MiB  16      100.0%            6b6d9cfe-3154-42ec-8a2a-8146fcd711b0  rack1
+UN  10.42.0.163  16.61 MiB  16      100.0%            7af5b2ba-5da1-4421-a961-75663bced87b  rack1
+
+Journal : cassandra-tests/results/run-20261206T132857Z.log
+# CronJob ETL réactivé

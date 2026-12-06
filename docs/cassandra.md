@@ -45,9 +45,13 @@ SCENARIOS="2 3" ./cassandra-tests/run_scenarios.sh  # sélection
 - **Isoler un nœud** (scénario 5) : `nodetool disablegossip` sur `cassandra-0` et `cassandra-1`. `cassandra-2` les voit alors `DN` et ne peut plus lire que sa propre copie.
 - Les commandes CQL passent par `kubectl exec <pod> -- cqlsh -e "CONSISTENCY <CL>; <requête>"`. Le pod choisi joue le rôle de **coordinateur**.
 
+Chaque exécution utilise des **clés qui lui sont propres** (`r<heure>-s2-ONE`, etc.) : aucune donnée laissée par un run précédent ne peut fausser une preuve. La collecte ETL est **suspendue** pendant les tests, ce qui évite les écritures parasites et la charge inutile, puis réactivée automatiquement.
+
 Journaux d'exécution :
-- [run-20261206T104734Z.log](../cassandra-tests/results/run-20261206T104734Z.log) : scénarios 1 à 4, plus une première version du scénario 5 ;
-- [run-20261206T105340Z.log](../cassandra-tests/results/run-20261206T105340Z.log) : scénario 5 avec isolation.
+- **[run-20261206T132857Z.log](../cassandra-tests/results/run-20261206T132857Z.log)** : **exécution de référence**, scénarios 1 à 5 d'un seul bloc, avec la preuve locale du scénario 3. Les résultats ci-dessous en sont tirés ;
+- [run-20261206T104734Z.log](../cassandra-tests/results/run-20261206T104734Z.log) et [run-20261206T105340Z.log](../cassandra-tests/results/run-20261206T105340Z.log) : premières exécutions, avant l'isolation du nœud dans les scénarios 3 et 5.
+
+Un essai intermédiaire a été écarté : la machine locale était saturée (Prometheus actif), et des `WriteTimeout` apparaissaient même en ONE. Le `TRUNCATE` initial avait aussi échoué. C'est ce qui a conduit à utiliser des clés uniques par exécution.
 
 ## Résultats
 
@@ -71,12 +75,20 @@ Journaux d'exécution :
 
 ### Scénario 3 : retour du nœud, réintégration et convergence
 
-1. Après `--replicas=3`, `nodetool status` montre de nouveau 3 nœuds UN. cassandra-2 a gardé son Host ID `7af5b2ba…`, mais a changé d'IP : c'est la même identité, avec le même volume.
-2. Les lectures en ONE coordonnées par cassandra-2 renvoient `s2-ONE` et `s2-QUORUM`, des lignes **écrites pendant son absence**.
-3. `nodetool repair -full mobility consistency_tests` → `Repair completed successfully`.
-4. La lecture en **ALL** de `s2-ONE` et `s2-QUORUM` réussit : les 3 réplicas sont d'accord.
+| Étape | Commande | État des nœuds | Résultat |
+|---|---|---|---|
+| 1 | `kubectl scale … --replicas=3` puis `nodetool status` | 3 UN | cassandra-2 revient avec **le même Host ID** (`7af5b2ba…`) et son volume, mais une IP différente |
+| 2 | Attente de 20 s, puis `nodetool listpendinghints` sur cassandra-0 | 3 UN | Aucun hint en attente : ils ont été livrés |
+| 3 | `nodetool disablegossip` sur cassandra-0 et -1, puis `nodetool status` vu par cassandra-2 | cassandra-2 voit les deux autres `DN` | cassandra-2 est **isolé** : une lecture ne peut porter que sur sa copie locale |
+| 4 | Sur cassandra-2 : `CONSISTENCY ONE; SELECT … WHERE id = 'r132857-s2-ONE'`, puis `'r132857-s2-QUORUM'` | idem | ✅ **Les deux lignes, écrites pendant son absence, sont présentes dans sa copie locale** |
+| 5 | `enablegossip`, puis `nodetool repair -full mobility consistency_tests` | 3 UN | `Repair completed successfully` |
+| 6 | `CONSISTENCY ALL; SELECT … WHERE id IN (…s2-ONE, …s2-QUORUM)` | 3 UN | ✅ 2 lignes, les 3 réplicas répondent |
 
-**Interprétation** : la réintégration est automatique. Deux mécanismes font converger les données. Le **hinted handoff** rejoue les écritures manquées dès le retour du nœud. La **réparation** (anti-entropie, par comparaison d'arbres de Merkle) rattrape tout ce que les hints n'ont pas couvert, par exemple une panne plus longue que `max_hint_window`, soit 3 h.
+**Interprétation :**
+- Pendant la panne, cassandra-0, qui coordonnait les écritures, a conservé des **hints** destinés à cassandra-2. Il les a rejoués dès que le gossip a signalé le retour du nœud.
+- L'étape 4 le prouve sans ambiguïté. Le nœud est isolé, donc la lecture ONE ne peut pas être servie par un autre réplica. Et les clés sont uniques à cette exécution, donc aucune ancienne donnée ne peut répondre à leur place. Le nœud a bien **convergé avant toute réparation**.
+- La **réparation** (anti-entropie, par comparaison d'arbres de Merkle) reste nécessaire en exploitation. Elle rattrape ce que les hints ne couvrent pas : une panne plus longue que `max_hint_window` (3 h), un hint perdu, une écriture en échec.
+- `listpendinghints` affichait aussi « aucun hint » juste après les écritures du scénario 2. Les hints sont d'abord gardés **en mémoire** et ne sont écrits sur disque que toutes les 10 s environ (`hints_flush_period`), or la commande ne lit que le disque. Le script attend désormais 15 s avant de l'appeler.
 
 ### Scénario 4 : deux nœuds indisponibles (cassandra-1 et cassandra-2 DN)
 
@@ -107,6 +119,12 @@ Test maîtrisé : le hinted handoff est désactivé (`nodetool disablehandoff`),
 - **5d** : avec W = QUORUM et R = QUORUM, on a 2 + 2 > 3. Les deux ensembles de réplicas se recouvrent forcément, donc la lecture voit la dernière écriture validée. C'est le choix fait dans l'application (`LOCAL_QUORUM`).
 - **5e** : la réparation garantit que **toutes** les copies convergent, y compris celles qu'aucune lecture n'a touchées.
 - Dans la première exécution du scénario 5 (premier journal), cassandra-2 n'était pas isolé. Sa lecture en ONE a été servie par cassandra-1 (`reading data from /10.42.0.35` dans la trace) et a donc renvoyé la valeur à jour. Un niveau ONE ne lit pas forcément sur le nœud coordinateur : le *dynamic snitch* choisit le réplica le plus réactif. Une lecture périmée en ONE est **possible, mais pas systématique**.
+
+(Dans le journal de référence, la clé `s5` s'appelle `r132857-s5`, et les résultats v1, refus, v2, v3, v3 sont identiques.)
+
+## Limite connue : trois nœuds sur une seule machine
+
+Les 3 nœuds Cassandra sont distincts : chacun a son pod, son volume, son Host ID et sa place dans l'anneau. Les tests le prouvent, puisqu'arrêter ou isoler un nœud n'affecte pas les deux autres. Mais sur un VPS unique, ils partagent la même machine physique : une panne du serveur entier les arrêterait tous les trois. En production, on placerait chaque nœud sur une machine différente, voire dans des racks ou des zones distincts. Les manifests le prévoient déjà : `podAntiAffinity` sur `kubernetes.io/hostname` répartit automatiquement les pods dès que le cluster compte plusieurs nœuds Kubernetes. Il faudrait alors déclarer `CASSANDRA_RACK` en conséquence.
 
 ## Conclusion
 
