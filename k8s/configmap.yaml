@@ -1,0 +1,30 @@
+# Configuration non sensible. Les mots de passe sont dans le Secret « mobility-secrets »
+# (créé par k8s/scripts/deploy.sh, jamais versionné — modèle : secret.example.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mobility-config
+  namespace: mobility
+data:
+  APP_ENV: production
+  LOG_LEVEL: INFO
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: mobility
+  POSTGRES_USER: mobility
+  CASSANDRA_ENABLED: "true"
+  # Service headless : le driver découvre ensuite les 3 nœuds du cluster
+  CASSANDRA_HOSTS: cassandra-0.cassandra,cassandra-1.cassandra,cassandra-2.cassandra
+  CASSANDRA_PORT: "9042"
+  CASSANDRA_KEYSPACE: mobility
+  CASSANDRA_LOCAL_DC: datacenter1
+  CASSANDRA_REPLICATION: "{'class': 'NetworkTopologyStrategy', 'datacenter1': 3}"
+  # Écritures et lectures QUORUM (2/3) : W + R > RF -> lecture de la dernière écriture
+  CASSANDRA_WRITE_CONSISTENCY: LOCAL_QUORUM
+  CASSANDRA_READ_CONSISTENCY: LOCAL_QUORUM
+  CASSANDRA_TTL_SECONDS: "2592000"
+  WEATHER_LATITUDE: "48.8566"
+  WEATHER_LONGITUDE: "2.3522"
+  HTTP_RETRIES: "3"
+  HTTP_BACKOFF_SECONDS: "2"
+  CORS_ORIGINS: "*"

@@ -32,3 +32,8 @@ node_modules/
 frontend/dist/
 frontend/coverage/
 reports/
+
+# Kubeconfig locaux (identifiants du cluster)
+.kube/
+*.kubeconfig
+k3s.yaml

@@ -1,0 +1,22 @@
+# kubectl apply -k k8s/
+# Les tags d'images pointent vers une version publiée sur Docker Hub (sha-<commit>).
+# La CI met ensuite à jour les workloads avec « kubectl set image » à chaque commit validé.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: mobility
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - postgres.yaml
+  - cassandra.yaml
+  - api.yaml
+  - dashboard.yaml
+  - etl-cronjob.yaml
+  - ingress.yaml
+images:
+  - name: panason1c/mobility-api
+    newTag: sha-d26657d
+  - name: panason1c/mobility-dashboard
+    newTag: sha-d26657d
+  - name: panason1c/mobility-etl
+    newTag: sha-d26657d

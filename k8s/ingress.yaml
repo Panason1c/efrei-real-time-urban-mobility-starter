@@ -1,0 +1,27 @@
+# Exposition HTTP via l'Ingress Controller Traefik fourni par K3s.
+# Sans « host » : répond sur l'IP publique du VPS (ex. http://<IP>/). Ajouter un host + TLS si domaine.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mobility
+  namespace: mobility
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service: {name: mobility-api, port: {name: http}}
+          - path: /docs
+            pathType: Prefix
+            backend:
+              service: {name: mobility-api, port: {name: http}}
+          - path: /openapi.json
+            pathType: Exact
+            backend:
+              service: {name: mobility-api, port: {name: http}}
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: mobility-dashboard, port: {name: http}}
