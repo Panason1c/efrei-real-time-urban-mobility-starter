@@ -1,0 +1,80 @@
+# Prometheus + Grafana + kube-state-metrics + node-exporter (chart kube-prometheus-stack).
+# Installé par le contrôleur Helm intégré à K3s (ressource HelmChart) : pas de client helm requis.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: kube-prometheus-stack
+  namespace: kube-system
+spec:
+  repo: https://prometheus-community.github.io/helm-charts
+  chart: kube-prometheus-stack
+  version: 94.4.2
+  targetNamespace: monitoring
+  createNamespace: true
+  valuesContent: |-
+    fullnameOverride: kps
+    # Alertmanager non requis (les alertes restent visibles dans Prometheus > Alerts)
+    alertmanager:
+      enabled: false
+    # Composants du plan de contrôle non exposés séparément par K3s
+    kubeEtcd: {enabled: false}
+    kubeScheduler: {enabled: false}
+    kubeControllerManager: {enabled: false}
+    kubeProxy: {enabled: false}
+    prometheus:
+      prometheusSpec:
+        retention: 7d
+        scrapeInterval: 30s
+        # Découvre tous les ServiceMonitor / PrometheusRule du cluster (dont namespace mobility)
+        serviceMonitorSelectorNilUsesHelmValues: false
+        podMonitorSelectorNilUsesHelmValues: false
+        ruleSelectorNilUsesHelmValues: false
+        resources:
+          requests: {cpu: 100m, memory: 400Mi}
+          limits: {memory: 1Gi}
+        storageSpec:
+          volumeClaimTemplate:
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests: {storage: 5Gi}
+    prometheusOperator:
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {memory: 256Mi}
+    kube-state-metrics:
+      resources:
+        requests: {cpu: 20m, memory: 64Mi}
+        limits: {memory: 256Mi}
+    prometheus-node-exporter:
+      # Le montage de « / » de l'hôte échoue quand K3s tourne lui-même dans Docker ;
+      # CPU / mémoire / réseau du nœud restent collectés.
+      hostRootFsMount:
+        enabled: false
+      resources:
+        requests: {cpu: 20m, memory: 32Mi}
+        limits: {memory: 128Mi}
+    grafana:
+      # Identifiants dans le Secret « grafana-admin » (créé par monitoring/scripts/install.sh)
+      admin:
+        existingSecret: grafana-admin
+        userKey: admin-user
+        passwordKey: admin-password
+      # Grafana servi sous /grafana : ses propres métriques aussi
+      serviceMonitor:
+        path: /grafana/metrics
+      grafana.ini:
+        server:
+          root_url: "%(protocol)s://%(domain)s/grafana/"
+          serve_from_sub_path: true
+        analytics:
+          check_for_updates: false
+      # Tableaux de bord chargés depuis les ConfigMaps labellisées grafana_dashboard=1
+      sidecar:
+        dashboards:
+          enabled: true
+          label: grafana_dashboard
+          searchNamespace: ALL
+      resources:
+        requests: {cpu: 50m, memory: 128Mi}
+        limits: {memory: 384Mi}

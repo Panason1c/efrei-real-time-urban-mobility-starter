@@ -1,13 +1,10 @@
-# Monitoring
+# Monitoring : Prometheus et Grafana
 
-Vous devez développer cette partie avec Prometheus et Grafana.
+| Fichier | Rôle |
+|---|---|
+| `kube-prometheus-stack.yaml` | Installe Prometheus, Grafana, kube-state-metrics et node-exporter (HelmChart K3s) |
+| `mobility-monitoring.yaml` | ServiceMonitor de l'API, règles d'alerte, Ingress `/grafana` |
+| `dashboards/mobility-supervision.json` | Dashboard de supervision technique (23 panneaux) |
+| `scripts/install.sh` | Installation idempotente, avec création du Secret des identifiants Grafana |
 
-Indicateurs attendus :
-- disponibilité et santé du backend ;
-- nombre de requêtes HTTP ;
-- latence des requêtes ;
-- taux d'erreurs ;
-- état du pipeline et date de dernière ingestion ;
-- état des services déployés.
-
-Le monitoring de l'application et le dashboard métier React sont deux éléments distincts et tous deux attendus.
+Installation : `./monitoring/scripts/install.sh`. Les explications, les accès et les alertes sont décrits dans [docs/monitoring.md](../docs/monitoring.md).

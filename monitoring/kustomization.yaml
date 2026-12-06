@@ -1,0 +1,16 @@
+# kubectl apply -k monitoring/   (après k8s/, voir monitoring/scripts/install.sh)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - kube-prometheus-stack.yaml
+  - mobility-monitoring.yaml
+# Dashboard de supervision chargé automatiquement par le sidecar Grafana
+configMapGenerator:
+  - name: grafana-dashboard-mobility
+    namespace: monitoring
+    files:
+      - dashboards/mobility-supervision.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"

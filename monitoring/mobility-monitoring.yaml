@@ -1,0 +1,97 @@
+# Collecte des métriques de l'API, règles d'alerte et exposition de Grafana.
+---
+# Prometheus scrape /metrics sur chaque pod de l'API (via le Service mobility-api)
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: mobility-api
+  namespace: mobility
+  labels: {app: mobility-api}
+spec:
+  selector:
+    matchLabels: {app: mobility-api}
+  namespaceSelector:
+    matchNames: [mobility]
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: mobility-alerts
+  namespace: monitoring
+spec:
+  groups:
+    - name: mobility.rules
+      rules:
+        - alert: MobilityApiDown
+          expr: sum(up{job="mobility-api"}) == 0 or absent(up{job="mobility-api"})
+          for: 2m
+          labels: {severity: critical}
+          annotations:
+            summary: "API mobility injoignable par Prometheus"
+        - alert: CassandraNodeNotReady
+          expr: sum(kube_pod_status_ready{namespace="mobility", pod=~"cassandra-.*", condition="true"}) < 3
+          for: 2m
+          labels: {severity: warning}
+          annotations:
+            summary: "{{ $value }} nœud(s) Cassandra prêt(s) sur 3 — QUORUM menacé si < 2"
+        - alert: CassandraUnreachableFromApi
+          expr: max(mobility_cassandra_up) == 0
+          for: 2m
+          labels: {severity: warning}
+          annotations:
+            summary: "L'API ne joint plus Cassandra (historique indisponible)"
+        - alert: PostgresUnreachableFromApi
+          expr: max(mobility_postgres_up) == 0
+          for: 1m
+          labels: {severity: critical}
+          annotations:
+            summary: "L'API ne joint plus PostgreSQL (dashboard métier indisponible)"
+        - alert: IngestionStale
+          expr: max(mobility_last_ingestion_age_seconds) > 900
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "Aucune collecte réussie depuis plus de 15 min"
+        - alert: PodRestarting
+          expr: increase(kube_pod_container_status_restarts_total{namespace="mobility"}[15m]) > 2
+          labels: {severity: warning}
+          annotations:
+            summary: "Le pod {{ $labels.pod }} redémarre en boucle"
+        - alert: ContainerMemoryNearLimit
+          expr: |
+            max by (pod, container) (container_memory_working_set_bytes{namespace="mobility", container!=""})
+              / max by (pod, container) (kube_pod_container_resource_limits{namespace="mobility", resource="memory"}) > 0.9
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "{{ $labels.pod }} utilise plus de 90 % de sa limite mémoire"
+        - alert: ApiHighErrorRate
+          expr: |
+            sum(rate(http_requests_total{job="mobility-api", status="5xx"}[5m]))
+              / sum(rate(http_requests_total{job="mobility-api"}[5m])) > 0.05
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "Plus de 5 % de réponses 5xx sur l'API"
+---
+# Grafana exposé sur /grafana (authentification Grafana). Prometheus n'est pas exposé
+# publiquement : accès par « kubectl port-forward » (voir docs/monitoring.md).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /grafana
+            pathType: Prefix
+            backend:
+              service:
+                name: kube-prometheus-stack-grafana
+                port: {number: 80}
