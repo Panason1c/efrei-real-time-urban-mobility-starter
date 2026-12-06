@@ -15,8 +15,8 @@ resources:
   - ingress.yaml
 images:
   - name: panason1c/mobility-api
-    newTag: sha-d26657d
+    newTag: sha-e51da75
   - name: panason1c/mobility-dashboard
-    newTag: sha-d26657d
+    newTag: sha-e51da75
   - name: panason1c/mobility-etl
-    newTag: sha-d26657d
+    newTag: sha-e51da75
