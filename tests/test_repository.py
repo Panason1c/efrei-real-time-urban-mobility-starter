@@ -144,3 +144,20 @@ def test_cassandra_ping_and_history():
     assert repo.ping_cassandra() == "down"
     with pytest.raises(CassandraUnavailable):
         repo.vehicle_history("a", 10)
+
+
+def test_cassandra_lazy_reconnection():
+    """Cassandra pas prêt au démarrage de l'API : nouvel essai après le délai, puis connexion."""
+    now = [0.0]
+    session = MagicMock()
+    attempts = iter([None, session])
+    factory = MagicMock(side_effect=lambda: next(attempts))
+    repo = Repository(FakePool(), cassandra_factory=factory, retry_seconds=30, clock=lambda: now[0])
+
+    assert repo.ping_cassandra() == "down"          # 1re tentative : échec
+    assert repo.ping_cassandra() == "down"          # pas de nouvel essai avant 30 s
+    assert factory.call_count == 1
+    now[0] = 31
+    assert repo.ping_cassandra() == "ok"            # 2e tentative : connecté
+    assert repo.cassandra_session() is session
+    assert factory.call_count == 2

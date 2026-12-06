@@ -1,6 +1,8 @@
 """Accès aux données : PostgreSQL (état courant, KPI) et Cassandra (historique véhicule)."""
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -29,10 +31,30 @@ def fill_buckets(rows: list[dict[str, Any]], width: float, unit: str) -> list[di
 
 
 class Repository:
-    def __init__(self, pool: Any, cassandra: Any | None = None, keyspace: str = "mobility"):
+    def __init__(self, pool: Any, cassandra: Any | None = None, keyspace: str = "mobility", *,
+                 cassandra_factory: Callable[[], Any | None] | None = None,
+                 retry_seconds: float = 30, clock: Callable[[], float] = time.monotonic):
+        """`cassandra_factory` permet une connexion paresseuse : si Cassandra n'est pas prêt
+        au démarrage de l'API (cas courant sur Kubernetes), on retente au plus toutes les
+        `retry_seconds` secondes au lieu de rester sans historique jusqu'au redémarrage."""
         self._pool = pool
         self._cassandra = cassandra
         self._keyspace = keyspace
+        self._factory = cassandra_factory
+        self._retry_seconds = retry_seconds
+        self._clock = clock
+        self._next_attempt = 0.0
+
+    def cassandra_session(self) -> Any | None:
+        if self._cassandra is None and self._factory is not None and self._clock() >= self._next_attempt:
+            self._next_attempt = self._clock() + self._retry_seconds
+            self._cassandra = self._factory()
+        return self._cassandra
+
+    def close(self) -> None:  # pragma: no cover - appelé à l'arrêt de l'API
+        self._pool.close()
+        if self._cassandra is not None:
+            self._cassandra.cluster.shutdown()
 
     # --- utilitaires -------------------------------------------------------
     def _query(self, sql: str, args: list[Any] | tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -55,10 +77,11 @@ class Repository:
             return False
 
     def ping_cassandra(self) -> str:
-        if self._cassandra is None:
-            return "disabled"
+        session = self.cassandra_session()
+        if session is None:
+            return "down" if self._factory is not None else "disabled"
         try:
-            self._cassandra.execute("SELECT release_version FROM system.local")
+            session.execute("SELECT release_version FROM system.local")
             return "ok"
         except Exception:  # noqa: BLE001
             return "down"
@@ -78,10 +101,11 @@ class Repository:
         return self._one(f"SELECT {VEHICLE_COLUMNS} FROM vehicles_current WHERE bike_id = %s", [bike_id])
 
     def vehicle_history(self, bike_id: str, limit: int) -> list[dict[str, Any]]:
-        if self._cassandra is None:
-            raise CassandraUnavailable("Cassandra non configuré")
+        session = self.cassandra_session()
+        if session is None:
+            raise CassandraUnavailable("Cassandra non configuré ou injoignable")
         try:
-            rows = self._cassandra.execute(
+            rows = session.execute(
                 f"SELECT snapshot_ts, lat, lon, battery_pct, range_km, status, battery_level "
                 f"FROM {self._keyspace}.vehicle_snapshots_by_vehicle WHERE bike_id = %s LIMIT %s",
                 (bike_id, limit),

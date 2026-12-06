@@ -40,17 +40,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # pragma: no cover - I
     from data_pipeline.config import Settings
 
     settings = Settings.from_env()
-    pool = create_pool(settings.postgres)
-    cassandra = (create_cassandra_session(settings.cassandra,
-                                          os.environ.get("CASSANDRA_READ_CONSISTENCY", "LOCAL_QUORUM"))
-                 if settings.cassandra_enabled else None)
-    app.state.repository = Repository(pool, cassandra, settings.cassandra.keyspace)
+    read_cl = os.environ.get("CASSANDRA_READ_CONSISTENCY", "LOCAL_QUORUM")
+    factory = ((lambda: create_cassandra_session(settings.cassandra, read_cl))
+               if settings.cassandra_enabled else None)
+    repository = Repository(create_pool(settings.postgres), keyspace=settings.cassandra.keyspace,
+                            cassandra_factory=factory)
+    repository.cassandra_session()  # première tentative ; nouvel essai toutes les 30 s si échec
+    app.state.repository = repository
     try:
         yield
     finally:  # fermeture garantie même en cas d'arrêt anormal
-        pool.close()
-        if cassandra is not None:
-            cassandra.cluster.shutdown()
+        repository.close()
 
 
 def get_repository(request: Request) -> Repository:
