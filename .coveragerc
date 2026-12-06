@@ -1,0 +1,14 @@
+[run]
+branch = True
+omit =
+    # Programme de démonstration du starter kit (affichage console, non utilisé par la plateforme)
+    starter/main.py
+    # Câblage I/O réel (connexions DB + boucle) : validé par le test d intégration docker compose
+    data_pipeline/__main__.py
+    # Création des connexions PostgreSQL/Cassandra de l API (I/O réel)
+    backend/app/db.py
+
+[report]
+exclude_also =
+    if __name__ == .__main__.:
+    pragma: no cover

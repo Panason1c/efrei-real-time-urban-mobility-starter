@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Any
+
 import requests
 
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"

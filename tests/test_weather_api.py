@@ -1,4 +1,5 @@
 import pytest
+
 from starter.api import weather_api
 
 

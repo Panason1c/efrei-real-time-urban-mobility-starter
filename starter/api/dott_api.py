@@ -7,6 +7,7 @@ Aucune clé API n'est nécessaire pour ce flux public.
 from __future__ import annotations
 
 from typing import Any
+
 import requests
 
 GBFS_BASE_URL = "https://gbfs.api.ridedott.com/public/v2/paris"
