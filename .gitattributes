@@ -1,0 +1,2 @@
+# Scripts shell : toujours LF (exécutés sur Linux / VPS)
+*.sh text eol=lf
