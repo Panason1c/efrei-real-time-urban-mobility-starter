@@ -1,0 +1,7 @@
+node_modules
+dist
+coverage
+**/*.test.js
+**/*.test.jsx
+Dockerfile
+README.md
