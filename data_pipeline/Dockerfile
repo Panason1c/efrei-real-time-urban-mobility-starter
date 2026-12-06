@@ -9,8 +9,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY data_pipeline/requirements.txt /tmp/requirements.txt
-RUN pip install -r /tmp/requirements.txt && rm /tmp/requirements.txt
+# Dépendances verrouillées (versions + hashes), wheels uniquement : aucun script setup.py exécuté
+COPY data_pipeline/requirements.lock /tmp/requirements.lock
+RUN pip install --no-deps --require-hashes --only-binary :all: -r /tmp/requirements.lock \
+ && rm /tmp/requirements.lock
 
 COPY starter/ ./starter/
 COPY data_pipeline/ ./data_pipeline/

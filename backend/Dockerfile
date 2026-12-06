@@ -9,8 +9,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY backend/requirements.txt /tmp/requirements.txt
-RUN pip install -r /tmp/requirements.txt && rm /tmp/requirements.txt
+# Dépendances verrouillées (versions + hashes), wheels uniquement : aucun script setup.py exécuté
+COPY backend/requirements.lock /tmp/requirements.lock
+RUN pip install --no-deps --require-hashes --only-binary :all: -r /tmp/requirements.lock \
+ && rm /tmp/requirements.lock
 
 # L'API réutilise uniquement la configuration et les règles du pipeline (sans Pandas).
 COPY data_pipeline/__init__.py data_pipeline/config.py data_pipeline/rules.py ./data_pipeline/

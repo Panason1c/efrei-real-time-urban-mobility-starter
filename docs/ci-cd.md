@@ -67,3 +67,16 @@ Le périmètre mesuré comprend `data_pipeline/`, `backend/`, `starter/api/` et 
 | `frontend/src/setupTests.js`, `testData.js` | Configuration et jeux de données des tests |
 
 Couverture mesurée en local : **95 % côté Python** (92 tests) et **100 % côté dashboard** (37 tests).
+
+## Dépendances des images (sécurité de la chaîne d'approvisionnement)
+
+Les images Python installent `requirements.lock` (versions figées + hashes SHA-256) avec
+`pip install --no-deps --require-hashes --only-binary :all:` : uniquement des wheels vérifiées,
+aucun script `setup.py` exécuté (règles Sonar `docker:S8541` et `docker:S8544`).
+Après modification d'un `requirements.txt`, régénérer le lock en Python 3.12 :
+
+```bash
+docker run --rm -v "$PWD:/w" -w /w python:3.12-slim sh -c "pip install -q pip-tools && \
+  pip-compile -q --generate-hashes --strip-extras -o backend/requirements.lock backend/requirements.txt && \
+  pip-compile -q --generate-hashes --strip-extras -o data_pipeline/requirements.lock data_pipeline/requirements.txt"
+```

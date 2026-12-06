@@ -45,10 +45,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # pragma: no cover - I
                                           os.environ.get("CASSANDRA_READ_CONSISTENCY", "LOCAL_QUORUM"))
                  if settings.cassandra_enabled else None)
     app.state.repository = Repository(pool, cassandra, settings.cassandra.keyspace)
-    yield
-    pool.close()
-    if cassandra is not None:
-        cassandra.cluster.shutdown()
+    try:
+        yield
+    finally:  # fermeture garantie même en cas d'arrêt anormal
+        pool.close()
+        if cassandra is not None:
+            cassandra.cluster.shutdown()
 
 
 def get_repository(request: Request) -> Repository:
